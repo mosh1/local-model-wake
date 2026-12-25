@@ -1,0 +1,109 @@
+#!/bin/zsh -f
+# Runs local models on demand: one llama.cpp server that loads whichever model in models.ini a
+# request names, and exits once every model has been idle.
+#
+#   modelwake ensure   start the server if it is down, return when it takes requests
+#   modelwake stop     stop it now and free the memory
+#
+# Models:   ~/.config/modelwake/models.ini
+# Settings: ~/.config/modelwake/settings (optional, overrides the defaults below)
+set -u
+setopt no_bg_nice   # or the server would run at a lower priority
+
+PORT=8001
+IDLE_SECONDS=10800          # unload a model after this long without a request
+EXIT_SECONDS=60             # exit once no model has been in memory for this long; leaves time for the first request
+MODELS_MAX=1                # models kept in memory at once
+LLAMA_SERVER=llama-server   # a name on the PATH, or an absolute path
+
+SELF=${0:A}
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/modelwake
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/modelwake
+MODELS=$CONFIG/models.ini
+LOCK=$STATE/lock            # held by lockf for as long as the server runs
+LOG=$STATE/server.log
+path+=(/opt/homebrew/bin /usr/local/bin)   # apps started by macOS do not get the shell's PATH
+[[ -f $CONFIG/settings ]] && source "$CONFIG/settings"
+URL=http://127.0.0.1:$PORT
+
+fail() { echo "modelwake: $1" >&2; return 1 }
+
+# -q and --noproxy: a proxy set up in the environment or in .curlrc must not get these.
+get() { curl -qsf --noproxy '*' -m 5 "$URL$1" }
+
+up() { get /health >/dev/null }
+
+# True only when the server answers and no model is in memory: a failed check or an unknown status counts as busy.
+unused() { get /models | /usr/bin/jq -e '.data | all(.status.value | IN("unloaded", "sleeping", "incomplete"))' >/dev/null }
+
+stop_when_unused() {
+  local server=$1 since=$SECONDS
+  while kill -0 $server 2>/dev/null; do
+    sleep 1
+    if ! unused; then
+      since=$SECONDS
+    elif (( SECONDS - since >= EXIT_SECONDS )); then
+      kill $server
+      return
+    fi
+  done
+}
+
+# Runs under the lock and becomes the server, so the lock lasts exactly as long as the server does.
+serve() {
+  exec >"$LOG" 2>&1
+  cd "$CONFIG"   # paths in models.ini are relative to it
+  stop_when_unused $$ &
+  exec "$LLAMA_SERVER" --models-preset "$MODELS" --models-max "$MODELS_MAX" --sleep-idle-seconds "$IDLE_SECONDS" \
+    --host 127.0.0.1 --port "$PORT" --cors-origins localhost
+}
+
+ensure() {
+  local job= began=$SECONDS
+  up && return
+  [[ -f $MODELS ]] || { fail "$MODELS does not exist"; return }
+  whence -p "$LLAMA_SERVER" >/dev/null || { fail "$LLAMA_SERVER was not found, install llama.cpp or set LLAMA_SERVER in $CONFIG/settings"; return }
+  mkdir -p "$STATE" && [[ -w $STATE ]] || { fail "cannot write to $STATE"; return }
+  while (( SECONDS - began < 60 )); do
+    if [[ -z $job ]] || ! kill -0 $job 2>/dev/null; then
+      # 75: another server holds the lock, starting up or shutting down. Try again until one is up.
+      if [[ -n $job ]]; then
+        wait $job
+        (( $? == 75 )) || break
+      fi
+      # env -i: variables like LLAMA_API_KEY or LLAMA_ARG_* must not reach the server.
+      # setsid: neither must Ctrl-C in the terminal or agent that started it.
+      env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" XDG_CONFIG_HOME="${CONFIG:h}" XDG_STATE_HOME="${STATE:h}" \
+        /usr/bin/perl -MPOSIX=setsid -e 'setsid; exec @ARGV' \
+        lockf -ks -t 0 "$LOCK" /bin/zsh -f "$SELF" serve </dev/null >/dev/null 2>&1 &
+      job=$!
+    fi
+    sleep 0.5
+    up && return
+  done
+  fail "no server on port $PORT. If you changed the settings, run modelwake stop first. Otherwise see $LOG"
+}
+
+# Stops the server that is there now, not one that a waiting prompt starts after it.
+stop() {
+  # The server is the child of the lockf that holds the lock. It takes its models down with it.
+  local holders=($(/usr/sbin/lsof -a -c lockf -t "$LOCK" 2>/dev/null)) signalled=
+  if (( ! $#holders )); then
+    up || return 0
+    fail "the server on port $PORT was not started by modelwake, or with another XDG_STATE_HOME"
+    return
+  fi
+  repeat 60; do
+    # Once only: llama-server takes a second signal as "exit without cleaning up".
+    [[ -n $signalled ]] || { pkill -P ${(j:,:)holders} && signalled=1 }
+    sleep 0.5
+    holders=($(ps -o pid= -p ${(j:,:)holders}))
+    (( $#holders )) || return 0
+  done
+  fail "the server did not stop, see $LOG"
+}
+
+case ${1:-} in
+  ensure|stop|serve) $1 ;;   # serve is for ensure's own use
+  *) echo "usage: modelwake ensure|stop" >&2; exit 2 ;;
+esac

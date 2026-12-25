@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Stands in for llama-server: reads its behaviour from fake.json, logs to events, both in the folder
+that contains config/modelwake/models.ini."""
+import http.server, json, os, signal, sys, threading, time
+from pathlib import Path
+
+HERE = Path(sys.argv[sys.argv.index("--models-preset") + 1]).parents[2]
+conf = lambda: json.loads((HERE / "fake.json").read_text())
+def note(line):
+    with open(HERE / "events", "a") as f: f.write(line + "\n")
+note(f"start {os.getpid()}")
+for name in os.environ:
+    if name.startswith("LLAMA_"): note(f"option {name}")
+if conf().get("broken"): sys.exit(1)
+stopping = []
+def quit(*_):
+    note("term")
+    if stopping:   # as the real one does
+        note("forced")
+        os._exit(1)
+    else:
+        stopping.append(1)
+        threading.Thread(target=lambda: (time.sleep(conf().get("stop_delay", 0)), note("exit"), os._exit(0))).start()
+signal.signal(signal.SIGTERM, quit)
+signal.signal(signal.SIGINT, quit)
+time.sleep(conf().get("start_delay", 0))
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        c = conf()
+        ok = not (stopping or c.get("failing"))
+        body = json.dumps({"data": [{"id": "m", "status": {"value": c.get("status", "unloaded")}}]}).encode()
+        self.send_response(200 if ok else 503); self.end_headers(); self.wfile.write(body)
+port = int(sys.argv[sys.argv.index("--port") + 1])
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

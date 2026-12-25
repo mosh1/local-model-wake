@@ -1,0 +1,28 @@
+// Merge into ~/.config/opencode/opencode.jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["github:mosh1/local-model-wake"],
+  "providers": {
+    // The plugin acts on the provider with this name.
+    "llamacpp": {
+      "name": "llama.cpp (local)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8001/v1" },
+      "compatibility": { "reasoningField": "reasoning_content" },
+      "models": {
+        // The same name as the section in models.ini
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B A3B",
+          "capabilities": {
+            "tools": true,
+            "freeform": [],
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true, "effort": ["low", "high", "xhigh"] }
+          },
+          "limit": { "context": 131072, "output": 32768 }
+        }
+      }
+    }
+  }
+}

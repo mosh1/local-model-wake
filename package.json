@@ -1,0 +1,16 @@
+{
+  "name": "local-model-wake",
+  "version": "0.1.0",
+  "description": "Starts llama.cpp when OpenCode or Pi prompts a local model, and shuts it down when idle. Nothing runs in between.",
+  "keywords": ["opencode-plugin", "pi-package", "llama.cpp", "local-llm", "macos"],
+  "license": "MIT",
+  "author": "Moshen Chan",
+  "repository": "github:mosh1/local-model-wake",
+  "type": "module",
+  "os": ["darwin"],
+  "bin": { "modelwake": "bin/modelwake" },
+  "exports": { ".": "./src/opencode.ts" },
+  "pi": { "extensions": ["./src/pi.ts"] },
+  "files": ["bin", "src", "examples"],
+  "scripts": { "test": "python3 test/modelwake_test.py && node --test test/adapters_test.ts" }
+}

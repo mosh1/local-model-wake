@@ -1,0 +1,7 @@
+# Copy to ~/.config/modelwake/settings, which is read as a zsh script. Of your
+# environment only HOME and PATH are there.
+# Every line is optional; these are the defaults.
+PORT=8001
+IDLE_SECONDS=10800          # unload a model after this long without a request
+MODELS_MAX=1                # models kept in memory at once
+LLAMA_SERVER=llama-server   # a name on the PATH, or an absolute path
